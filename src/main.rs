@@ -13,7 +13,12 @@ struct Config {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let err = match load_config().and_then(|cfg| parse(&cfg, &args)) {
+    let parsed = load_config().and_then(|cfg| parse(&cfg, &args)).and_then(
+        |(workdir, candidates, cmd, path_map)| {
+            Ok((workdir, select_container(&candidates)?, cmd, path_map))
+        },
+    );
+    let err = match parsed {
         Ok((workdir, container, cmd, path_map)) => {
             let tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
             let mut docker = Command::new("docker");
@@ -141,7 +146,48 @@ fn gitdir_env(
     }
 }
 
-type Parsed<'a> = (String, String, &'a [String], Option<(String, String)>);
+/// 候補が 1 つのときは docker に問い合わせずにそのまま使う。存在しないときのエラーは
+/// docker exec 自身に出させる。
+fn select_container(candidates: &[String]) -> Result<String, String> {
+    if let [only] = candidates {
+        return Ok(only.clone());
+    }
+    let output = Command::new("docker")
+        .args(["ps", "--format", "{{.Names}}"])
+        .output()
+        .map_err(|e| format!("dwt: docker ps の起動に失敗: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "dwt: docker ps が失敗: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let running: Vec<&str> = stdout.lines().map(str::trim).collect();
+    choose_running(candidates, &running)
+        .cloned()
+        .ok_or_else(|| {
+            format!(
+                "dwt: 候補のコンテナがどれも動いていない: {}",
+                candidates.join(", ")
+            )
+        })
+}
+
+fn choose_running<'a>(candidates: &'a [String], running: &[&str]) -> Option<&'a String> {
+    candidates.iter().find(|c| running.contains(&c.as_str()))
+}
+
+fn split_candidates(template: &str, n: &str) -> Vec<String> {
+    template
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.replace("{n}", n))
+        .collect()
+}
+
+type Parsed<'a> = (String, Vec<String>, &'a [String], Option<(String, String)>);
 
 fn parse<'a>(cfg: &Config, args: &'a [String]) -> Result<Parsed<'a>, String> {
     const USAGE: &str = "usage: dwt <N> <command> [args...]";
@@ -173,9 +219,13 @@ fn parse<'a>(cfg: &Config, args: &'a [String]) -> Result<Parsed<'a>, String> {
         }
     }
     let n = n.to_string();
+    let candidates = split_candidates(&cfg.container, &n);
+    if candidates.is_empty() {
+        return Err(format!("dwt: container が空: '{}'", cfg.container));
+    }
     Ok((
         cfg.workdir.replace("{n}", &n),
-        cfg.container.replace("{n}", &n),
+        candidates,
         cmd,
         cfg.path_map.clone(),
     ))
@@ -240,5 +290,53 @@ mod tests {
         );
         assert_eq!(parse_path_map("/Users/me/proj"), None);
         assert_eq!(parse_path_map("=/workspaces"), None);
+    }
+
+    fn names(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn 候補はカンマで分けて番号を埋める() {
+        assert_eq!(
+            split_candidates("p-wt-{n}-app-1, p-wt-{n}-tmp ,,", "3"),
+            names(&["p-wt-3-app-1", "p-wt-3-tmp"])
+        );
+        assert_eq!(
+            split_candidates("p-wt-{n}-app-1", "3"),
+            names(&["p-wt-3-app-1"])
+        );
+        assert!(split_candidates(" , ", "3").is_empty());
+    }
+
+    #[test]
+    fn 動いている候補のうち先に書いたものを選ぶ() {
+        let candidates = names(&["a", "b", "c"]);
+        assert_eq!(
+            choose_running(&candidates, &["c", "a"]).map(String::as_str),
+            Some("a")
+        );
+        assert_eq!(
+            choose_running(&candidates, &["x", "c"]).map(String::as_str),
+            Some("c")
+        );
+        assert_eq!(choose_running(&candidates, &["x"]), None);
+    }
+
+    #[test]
+    fn 候補が_1_つならそのまま使う() {
+        assert_eq!(select_container(&names(&["a"])), Ok("a".to_string()));
+    }
+
+    #[test]
+    fn container_が空ならエラー() {
+        let cfg = Config {
+            container: " , ".to_string(),
+            workdir: "/w".to_string(),
+            allowed: names(&["git"]),
+            path_map: None,
+        };
+        let args = names(&["1", "git", "status"]);
+        assert!(parse(&cfg, &args).is_err());
     }
 }

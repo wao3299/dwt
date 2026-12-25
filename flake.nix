@@ -14,7 +14,7 @@
       {
         packages.default = pkgs.rustPlatform.buildRustPackage {
           pname = "dwt";
-          version = "0.3.0";
+          version = "0.4.0";
           src = self;
           cargoLock.lockFile = ./Cargo.lock;
         };
