@@ -55,10 +55,23 @@ workdir = /workspaces/worktree-{n}
 
 | キー | 環境変数 | 必須 | 説明 |
 |---|---|---|---|
-| `container` | `DWT_CONTAINER` | ✓ | コンテナ名テンプレート。`{n}` が第1引数の N に置換される |
+| `container` | `DWT_CONTAINER` | ✓ | コンテナ名テンプレート。`{n}` が第1引数の N に置換される。カンマ区切りで複数の候補を書ける（後述） |
 | `workdir` | `DWT_WORKDIR` | ✓ | コンテナ内 working directory テンプレート。同上 |
 | `allowed` | `DWT_ALLOWED` | | コンテナへ渡すことを許可するコマンドのカンマ区切りリスト。デフォルト `git,uv,python,npm` |
 | `path_map` | `DWT_PATH_MAP` | | `<ホスト側パス>=<コンテナ側パス>`。bind mount の対応を指定する |
+
+### container の候補
+
+同じ worktree をマウントしたコンテナを、用途ごとに別の名前で立てることがある（一時的なテスト用など）。
+`container` にカンマ区切りで候補を並べると、dwt は `docker ps` で動いているコンテナを調べ、
+**先に書いた候補から**最初に動いているものを使う。
+
+```
+container = myproj-wt-{n}-app-1,myproj-wt-{n}-tmp
+```
+
+- どの候補も動いていなければ、候補を並べたエラーで終了する（docker exec は実行しない）
+- 候補が 1 つだけなら `docker ps` は実行せず、そのまま `docker exec` に渡す（従来どおり）
 
 ### path_map
 
